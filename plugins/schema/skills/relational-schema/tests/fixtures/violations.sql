@@ -47,15 +47,20 @@ create table accounts (
     deleted_at timestamptz
 );
 
--- K5: closed_by is neither users_id nor an allowlisted role.
+alter table users add constraint users_workspace_id_id_unique unique (workspace_id, id);
+
+-- K3: closed_by does not end _id.
+-- K5: approver_id is a tenant-led composite key, judged by its last column, and not allowlisted.
 create table deals (
     id uuid primary key default gen_random_uuid(),
     workspace_id uuid not null references workspaces (id),
     account_id uuid not null references accounts (id),
     closed_by uuid references users (id),
     owner_id uuid references users (id),
+    approver_id uuid,
     amount_minor bigint not null default 0,
-    currency varchar(3) not null default 'KES'
+    currency varchar(3) not null default 'KES',
+    foreign key (workspace_id, approver_id) references users (workspace_id, id)
 );
 
 -- U1: unique on a soft-deleted table with no partial predicate, so a deleted row

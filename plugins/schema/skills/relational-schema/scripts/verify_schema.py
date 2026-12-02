@@ -133,11 +133,13 @@ class Catalogue:
             select con.conrelid::regclass::text,
                    a.attname,
                    con.confrelid::regclass::text,
-                   array_length(con.conkey, 1)
+                   array_length(con.conkey, 1),
+                   lead.attname
             from pg_constraint con
             join pg_namespace n on n.oid = con.connamespace and n.nspname = 'public'
             join pg_attribute a on a.attrelid = con.conrelid
                 and a.attnum = con.conkey[array_length(con.conkey, 1)]
+            join pg_attribute lead on lead.attrelid = con.conrelid and lead.attnum = con.conkey[1]
             where con.contype = 'f'
             order by 1, 2
         """)
@@ -199,8 +201,11 @@ def check_keys(cat: Catalogue) -> list[Finding]:
             out.append(Finding("K1", "fail", f"{table}.id", f"is {dtype}, not uuid"))
 
     used_roles: set[str] = set()
-    for table, column, target, width in cat.foreign_keys():
-        if table in cfg.ignored_tables or width != 1:
+    for table, column, target, width, lead in cat.foreign_keys():
+        if table in cfg.ignored_tables:
+            continue
+        # A tenant-led composite names its target with its last column, so judge it like one key.
+        if width != 1 and not (cfg.tenancy_enabled and lead == cfg.tenant_column):
             continue
         if not column.endswith("_id"):
             out.append(Finding("K3", "fail", f"{table}.{column}", f"-> {target}, does not end _id"))
@@ -245,12 +250,11 @@ def check_tenancy(cat: Catalogue) -> list[Finding]:
                 out.append(Finding("T3", "fail", table,
                                    "RLS is enabled but not FORCED, so the table owner is exempt"))
 
-    composite = {
-        table for table, _, _, width in cat.foreign_keys() if width and width > 1
-    }
-    for table in sorted(scoped - composite - {cfg.tenant_table}):
-        out.append(Finding("T6", "warn", table,
-                           "no composite (tenant, id) foreign key; cross-tenant rows are possible if RLS is off"))
+    for table, column, target, width, _lead in cat.foreign_keys():
+        if width == 1 and table in scoped and target in scoped and target != cfg.tenant_table:
+            out.append(Finding("T6", "warn", f"{table}.{column}",
+                               f"-> {target} is a single-column key between tenant tables; "
+                               "cross-tenant rows are possible if RLS is off"))
 
     for table, index, _unique, _partial, first, primary, _cols in cat.indexes():
         if primary:
@@ -395,7 +399,7 @@ def check_indexes(cat: Catalogue) -> list[Finding]:
             leading.setdefault(table, set()).add(first)
 
     tenant = cat.config.tenant_column
-    for table, column, _target, width in cat.foreign_keys():
+    for table, column, _target, width, _lead in cat.foreign_keys():
         if table in cat.config.ignored_tables or width != 1:
             continue
         covered = column in leading.get(table, set())
