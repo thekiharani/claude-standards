@@ -14,18 +14,21 @@ create table users (
     full_name varchar(128) not null,
     joined_on date,
     last_seen_at timestamptz,
-    deleted_at timestamptz
+    deleted_at timestamptz,
+    constraint users_tenant_unique unique (workspace_id, id)
 );
 
 create table accounts (
     id uuid primary key default uuidv7(),
     workspace_id uuid not null references workspaces (id) on delete cascade,
-    owner_id uuid references users (id),
+    owner_id uuid,
     name varchar(128) not null,
     metadata jsonb not null default '{}',
     balance_minor bigint not null default 0,
     currency varchar(3) not null default 'KES',
     deleted_at timestamptz,
+    constraint accounts_owner_tenant_fk
+        foreign key (workspace_id, owner_id) references users (workspace_id, id),
     constraint accounts_balance_minor_bounds
         check (balance_minor <= 9000000000000000 and balance_minor >= -9000000000000000)
 );
@@ -33,9 +36,11 @@ create table accounts (
 create table audit_logs (
     id uuid primary key default uuidv7(),
     workspace_id uuid not null references workspaces (id) on delete cascade,
-    actor_id uuid references users (id),
+    actor_id uuid,
     action varchar(128) not null,
-    created_at timestamptz not null default now()
+    created_at timestamptz not null default now(),
+    constraint audit_logs_actor_tenant_fk
+        foreign key (workspace_id, actor_id) references users (workspace_id, id)
 );
 
 -- T6: a parent carries unique (tenant, id) so a child can re-declare its key as a composite,
