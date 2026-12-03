@@ -93,6 +93,9 @@ class Config:
         )
 
 
+MEMBER_LIST = re.compile(r"= ANY \(+ARRAY\[")
+
+
 def singularise(table: str) -> str:
     if table.endswith("ies"):
         return table[:-3] + "y"
@@ -122,25 +125,54 @@ class Catalogue:
 
     def columns(self) -> list[tuple]:
         return self.rows("""
-            select table_name, column_name, data_type, character_maximum_length, is_nullable
-            from information_schema.columns
-            where table_schema = 'public'
-            order by table_name, ordinal_position
+            select c.table_name, c.column_name, c.data_type, c.character_maximum_length, c.is_nullable,
+                   coalesce(t.typtype = 'e', false) as is_enum
+            from information_schema.columns c
+            left join pg_type t on t.typname = c.udt_name
+                and t.typnamespace = (select oid from pg_namespace where nspname = c.udt_schema)
+            where c.table_schema = 'public'
+            order by c.table_name, c.ordinal_position
         """)
 
     def foreign_keys(self) -> list[tuple]:
-        return self.rows("""
+        """(table, naming column, target, width, lead column, the target column it carries)."""
+        found = self.rows("""
             select con.conrelid::regclass::text,
-                   a.attname,
                    con.confrelid::regclass::text,
-                   array_length(con.conkey, 1),
-                   lead.attname
+                   (select array_agg(a.attname order by k.ord)
+                    from unnest(con.conkey) with ordinality as k(attnum, ord)
+                    join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum),
+                   (select array_agg(a.attname order by k.ord)
+                    from unnest(con.confkey) with ordinality as k(attnum, ord)
+                    join pg_attribute a on a.attrelid = con.confrelid and a.attnum = k.attnum)
             from pg_constraint con
             join pg_namespace n on n.oid = con.connamespace and n.nspname = 'public'
-            join pg_attribute a on a.attrelid = con.conrelid
-                and a.attnum = con.conkey[array_length(con.conkey, 1)]
-            join pg_attribute lead on lead.attrelid = con.conrelid and lead.attnum = con.conkey[1]
             where con.contype = 'f'
+        """)
+        keys = []
+        for table, target, columns, referenced in found:
+            column, carried = self.naming_column(list(columns), list(referenced))
+            keys.append((table, column, target, len(columns), columns[0], carried))
+        return sorted(keys)
+
+    def naming_column(self, columns: list[str], referenced: list[str]) -> tuple[str, str]:
+        tenant = self.config.tenant_column
+        pairs = list(zip(columns, referenced))
+        if self.config.tenancy_enabled and len(pairs) > 1 and columns[0] == tenant:
+            pairs = [(c, r) for c, r in pairs if c != tenant]
+            # A key may carry extra columns to pin a value to its parent, such as a line's currency
+            # to its invoice's. The column that reaches the parent's id is the one that names it.
+            for column, carried in pairs:
+                if carried == "id":
+                    return column, carried
+        return pairs[-1]
+
+    def check_definitions(self) -> list[tuple]:
+        return self.rows("""
+            select con.conrelid::regclass::text, con.conname, pg_get_constraintdef(con.oid)
+            from pg_constraint con
+            join pg_namespace n on n.oid = con.connamespace and n.nspname = 'public'
+            where con.contype = 'c'
             order by 1, 2
         """)
 
@@ -201,7 +233,7 @@ def check_keys(cat: Catalogue) -> list[Finding]:
             out.append(Finding("K1", "fail", f"{table}.id", f"is {dtype}, not uuid"))
 
     used_roles: set[str] = set()
-    for table, column, target, width, lead in cat.foreign_keys():
+    for table, column, target, width, lead, carried in cat.foreign_keys():
         if table in cfg.ignored_tables:
             continue
         # A tenant-led composite names its target with its last column, so judge it like one key.
@@ -211,6 +243,9 @@ def check_keys(cat: Catalogue) -> list[Finding]:
             out.append(Finding("K3", "fail", f"{table}.{column}", f"-> {target}, does not end _id"))
             continue
         if column == f"{singularise(target)}_id":
+            continue
+        # A key into a unique key other than id carries that column's value, so it takes its name.
+        if carried != "id" and column == carried:
             continue
         if cfg.role_keys.get(column) == target:
             used_roles.add(column)
@@ -250,7 +285,7 @@ def check_tenancy(cat: Catalogue) -> list[Finding]:
                 out.append(Finding("T3", "fail", table,
                                    "RLS is enabled but not FORCED, so the table owner is exempt"))
 
-    for table, column, target, width, _lead in cat.foreign_keys():
+    for table, column, target, width, *_ in cat.foreign_keys():
         if width == 1 and table in scoped and target in scoped and target != cfg.tenant_table:
             out.append(Finding("T6", "warn", f"{table}.{column}",
                                f"-> {target} is a single-column key between tenant tables; "
@@ -269,7 +304,7 @@ def check_columns(cat: Catalogue) -> list[Finding]:
     out: list[Finding] = []
     cfg = cat.config
 
-    for table, column, dtype, width, _null in cat.columns():
+    for table, column, dtype, width, _null, is_enum in cat.columns():
         if table in cfg.ignored_tables:
             continue
         if dtype == "character varying" and width is not None and width not in POWERS_OF_TWO:
@@ -282,9 +317,17 @@ def check_columns(cat: Catalogue) -> list[Finding]:
         if dtype == "jsonb" and cfg.json_allowed and column not in cfg.json_allowed:
             out.append(Finding("C8", "warn", f"{table}.{column}",
                                "is a jsonb column outside the agreed list"))
-        if dtype == "USER-DEFINED":
+        if dtype == "USER-DEFINED" and is_enum:
             out.append(Finding("C4", "warn", f"{table}.{column}",
-                               "looks like an engine-native enum type"))
+                               "is an engine-native enum type"))
+
+    for table, name, definition in cat.check_definitions():
+        if table in cfg.ignored_tables:
+            continue
+        # Postgres stores IN ('a', 'b') as = ANY (ARRAY['a', 'b']), whichever was written.
+        if MEMBER_LIST.search(definition):
+            out.append(Finding("C4", "fail", f"{table}.{name}",
+                               "a check constraint listing the members of a closed set"))
 
     out.append(Finding("C7", "unverifiable", "jsonb typing",
                        "whether a jsonb column has a typed representation lives in application code"))
@@ -374,10 +417,9 @@ def check_uniqueness(cat: Catalogue) -> list[Finding]:
             continue
         if index in cfg.unique_exceptions:
             continue
-        # The T6 composite tenant key has to stay total: a foreign key can reference a unique
-        # constraint but not a partial index, so making this one partial would break T6 to
-        # satisfy U1. T6 is the stronger guarantee, so it wins.
-        if cfg.tenant_column and list(columns or []) == [cfg.tenant_column, "id"]:
+        # A key containing the primary key can never be held by a deleted row, and the T6
+        # composites that contain it have to stay total for a foreign key to reference them.
+        if "id" in (columns or []):
             continue
         out.append(Finding("U1", "fail", f"{table}.{index}",
                            "unique on a soft-deleted table without WHERE deleted_at IS NULL, "
@@ -399,7 +441,7 @@ def check_indexes(cat: Catalogue) -> list[Finding]:
             leading.setdefault(table, set()).add(first)
 
     tenant = cat.config.tenant_column
-    for table, column, _target, width, _lead in cat.foreign_keys():
+    for table, column, _target, width, *_ in cat.foreign_keys():
         if table in cat.config.ignored_tables or width != 1:
             continue
         covered = column in leading.get(table, set())

@@ -18,5 +18,5 @@ allowed = ["metadata"]
 
 [lifecycle]
 soft_delete = ["workspaces", "users", "accounts"]
-composed = ["account_notes"]
+composed = ["account_notes", "account_lines", "seats", "seat_badges"]
 append_only = ["audit_logs"]

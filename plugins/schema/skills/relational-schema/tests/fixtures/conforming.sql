@@ -1,9 +1,13 @@
 -- A schema that follows every checkable rule. It must produce zero failures, because a checker
 -- that cries wolf on a correct schema is one somebody adds --skip to within a week.
 
+-- A user-defined type that is not an enum, as extensions such as pgvector add, must not read as one.
+create type geo_point as (latitude double precision, longitude double precision);
+
 create table workspaces (
     id uuid primary key default uuidv7(),
     name varchar(128) not null,
+    location geo_point,
     deleted_at timestamptz
 );
 
@@ -47,6 +51,38 @@ create table audit_logs (
 -- which makes a cross-tenant reference unrepresentable rather than merely prevented by policy.
 alter table accounts add constraint accounts_tenant_unique unique (workspace_id, id);
 
+-- U1 and K3: a total unique key containing id, so a line can pin its currency to its account's.
+alter table accounts add constraint accounts_tenant_currency_unique unique (workspace_id, id, currency);
+
+create table account_lines (
+    id uuid primary key default uuidv7(),
+    workspace_id uuid not null references workspaces (id) on delete cascade,
+    account_id uuid not null,
+    amount_minor bigint not null,
+    currency varchar(3) not null,
+    constraint account_lines_account_tenant_fk
+        foreign key (workspace_id, account_id, currency) references accounts (workspace_id, id, currency)
+        on delete cascade on update cascade,
+    constraint account_lines_amount_minor_bounds check (amount_minor between 0 and 1000000000000000)
+);
+
+-- K4: a key into a unique key other than id is named for the column it carries.
+create table seats (
+    id uuid primary key default uuidv7(),
+    workspace_id uuid not null references workspaces (id) on delete cascade,
+    user_id uuid not null,
+    constraint seats_user_tenant_fk foreign key (workspace_id, user_id) references users (workspace_id, id),
+    constraint seats_workspace_id_user_id_unique unique (workspace_id, user_id)
+);
+
+create table seat_badges (
+    id uuid primary key default uuidv7(),
+    workspace_id uuid not null references workspaces (id) on delete cascade,
+    user_id uuid not null,
+    label varchar(64) not null,
+    constraint seat_badges_user_tenant_fk foreign key (workspace_id, user_id) references seats (workspace_id, user_id)
+);
+
 create table account_notes (
     id uuid primary key default uuidv7(),
     workspace_id uuid not null references workspaces (id) on delete cascade,
@@ -65,6 +101,8 @@ create index audit_logs_workspace_idx on audit_logs (workspace_id, id);
 create index audit_logs_actor_idx on audit_logs (workspace_id, actor_id);
 create index account_notes_workspace_idx on account_notes (workspace_id, account_id);
 create index users_tenant_idx on users (workspace_id, email);
+create index account_lines_account_idx on account_lines (workspace_id, account_id);
+create index seat_badges_user_idx on seat_badges (workspace_id, user_id);
 
 -- U1: unique on a soft-deleted table, scoped so a deleted row releases the key.
 create unique index users_email_unique on users (workspace_id, email) where deleted_at is null;
@@ -84,7 +122,8 @@ create trigger audit_logs_append_only
 do $$
 declare t text;
 begin
-    foreach t in array array['workspaces', 'users', 'accounts', 'audit_logs', 'account_notes'] loop
+    foreach t in array array['workspaces', 'users', 'accounts', 'audit_logs', 'account_notes',
+                                'account_lines', 'seats', 'seat_badges'] loop
         execute format('alter table %I enable row level security', t);
         execute format('alter table %I force row level security', t);
     end loop;
