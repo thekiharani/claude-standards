@@ -35,7 +35,10 @@ default as a backstop only.
 
 **K3.** Every foreign key MUST end `_id`.
 
-**K4.** Default shape: `<singular referenced table>_id`.
+**K4.** Default shape: `<singular referenced table>_id`. A key into a unique key other than `id`
+carries that column's value and takes its name: `user_id` referencing `memberships (workspace_id,
+user_id)`. In a tenant-led composite, the column that reaches the parent's `id` names the key, and
+any further column only pins a value to the parent, such as a line's `currency` to its invoice's.
 
 **K5.** Role shape: any other `<role>_id`, valid only if listed in the project's configuration.
 
@@ -288,8 +291,10 @@ The composite tenant key T6 asks for — `UNIQUE (tenant_column, id)` on a paren
 **total**, not partial. A foreign key can reference a unique constraint but not a partial index,
 so making it partial to satisfy U1 would make T6 unimplementable. T6 wins: it is a structural
 guarantee, where U1 protects a key from being held by a deleted row, and the key in question is
-a surrogate nobody reuses. A conformance checker MUST exempt this one constraint from U1 rather
-than reporting a conflict it cannot resolve.
+a surrogate nobody reuses. The same holds for any unique key that contains `id`, such as
+`(tenant_column, id, currency)` kept for a child to pin its currency: the primary key already makes
+it unique, so a deleted row can never hold it. A conformance checker MUST exempt these from U1
+rather than reporting a conflict it cannot resolve.
 
 ### A trap worth stating
 

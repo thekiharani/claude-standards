@@ -60,7 +60,9 @@ create table deals (
     approver_id uuid,
     amount_minor bigint not null default 0,
     currency varchar(3) not null default 'KES',
-    foreign key (workspace_id, approver_id) references users (workspace_id, id)
+    foreign key (workspace_id, approver_id) references users (workspace_id, id),
+    -- C4: the closed set spelled out in a check constraint rather than left to the application.
+    stage varchar(16) check (stage in ('open', 'won', 'lost'))
 );
 
 -- U1: unique on a soft-deleted table with no partial predicate, so a deleted row
