@@ -67,6 +67,17 @@ sys.exit(0 if any(f['rule'] == '$rule' and f['level'] == 'fail' for f in finding
     fi
 done
 
+if echo "$report" | "$PY" -c "
+import json, sys
+findings = json.load(sys.stdin)['findings']
+sys.exit(0 if any(f['rule'] == 'C4' and f['level'] == 'warn' and f['subject'] == 'legacy_notes.kind' for f in findings) else 1)
+"; then
+    echo "    ok    C4 warns on an enum column"
+else
+    echo "    MISS  an engine-native enum column was not reported"
+    failures=$((failures + 1))
+fi
+
 echo "==> conforming.sql should report nothing"
 clean=$("$PY" ../scripts/verify_schema.py --url "$(url conforming)" \
     --config fixtures/conforming.toml --format json || true)
@@ -83,6 +94,15 @@ for f in json.load(sys.stdin)['findings']:
         print(f\"      {f['rule']:<5} {f['subject']}: {f['detail']}\")
 "
     failures=$((failures + count))
+fi
+if echo "$clean" | "$PY" -c "
+import json, sys
+sys.exit(1 if any(f['rule'] == 'C4' for f in json.load(sys.stdin)['findings']) else 0)
+"; then
+    echo "    ok    a composite type is not mistaken for an enum"
+else
+    echo "    FALSE POSITIVE: a non-enum user-defined type was reported under C4"
+    failures=$((failures + 1))
 fi
 
 echo

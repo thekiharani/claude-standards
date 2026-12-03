@@ -15,10 +15,14 @@ create table users (
     deleted_at timestamptz
 );
 
+-- C4: a closed set stored as an engine-native enum.
+create type note_kind as enum ('call', 'meeting');
+
 -- K1: an integer primary key.
 create table legacy_notes (
     id bigserial primary key,
     workspace_id uuid not null references workspaces (id),
+    kind note_kind,
     body text
 );
 

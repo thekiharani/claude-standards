@@ -125,10 +125,13 @@ class Catalogue:
 
     def columns(self) -> list[tuple]:
         return self.rows("""
-            select table_name, column_name, data_type, character_maximum_length, is_nullable
-            from information_schema.columns
-            where table_schema = 'public'
-            order by table_name, ordinal_position
+            select c.table_name, c.column_name, c.data_type, c.character_maximum_length, c.is_nullable,
+                   coalesce(t.typtype = 'e', false) as is_enum
+            from information_schema.columns c
+            left join pg_type t on t.typname = c.udt_name
+                and t.typnamespace = (select oid from pg_namespace where nspname = c.udt_schema)
+            where c.table_schema = 'public'
+            order by c.table_name, c.ordinal_position
         """)
 
     def foreign_keys(self) -> list[tuple]:
@@ -301,7 +304,7 @@ def check_columns(cat: Catalogue) -> list[Finding]:
     out: list[Finding] = []
     cfg = cat.config
 
-    for table, column, dtype, width, _null in cat.columns():
+    for table, column, dtype, width, _null, is_enum in cat.columns():
         if table in cfg.ignored_tables:
             continue
         if dtype == "character varying" and width is not None and width not in POWERS_OF_TWO:
@@ -314,9 +317,9 @@ def check_columns(cat: Catalogue) -> list[Finding]:
         if dtype == "jsonb" and cfg.json_allowed and column not in cfg.json_allowed:
             out.append(Finding("C8", "warn", f"{table}.{column}",
                                "is a jsonb column outside the agreed list"))
-        if dtype == "USER-DEFINED":
+        if dtype == "USER-DEFINED" and is_enum:
             out.append(Finding("C4", "warn", f"{table}.{column}",
-                               "looks like an engine-native enum type"))
+                               "is an engine-native enum type"))
 
     for table, name, definition in cat.check_definitions():
         if table in cfg.ignored_tables:

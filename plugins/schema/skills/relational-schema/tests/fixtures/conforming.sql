@@ -1,9 +1,13 @@
 -- A schema that follows every checkable rule. It must produce zero failures, because a checker
 -- that cries wolf on a correct schema is one somebody adds --skip to within a week.
 
+-- A user-defined type that is not an enum, as extensions such as pgvector add, must not read as one.
+create type geo_point as (latitude double precision, longitude double precision);
+
 create table workspaces (
     id uuid primary key default uuidv7(),
     name varchar(128) not null,
+    location geo_point,
     deleted_at timestamptz
 );
 
